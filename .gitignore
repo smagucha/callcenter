@@ -1,0 +1,61 @@
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+env/
+.venv/
+ENV/
+.env
+
+# Environment variables and secrets
+.envk
+# Test and coverage files
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Type checking and linting
+.mypy_cache/
+.ruff_cache/
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Build and distribution files
+build/
+dist/
+*.egg-info/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+migrations/".env" 
+generate_callers.py
+generate_calls.py
+generate_case_actions.py
+generate_escalations.py
+generate_feedback.py
+generate_inquiries.py
+generate_routing_rules.py
+generate_sms_logs.py
+inquiries.json
+calls.json
+case_actions.json
+provisional_caller.json
+routing_rules.json
+sms_logs.json
+escalations.json
+feedback.json
+routing_rules.json-e "\n*.sql\n*.sqlite3" 
+"*.sql" 
