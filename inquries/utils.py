@@ -151,15 +151,6 @@ def calls_in_period(qs, period):
     )
 
 
-def calls_in_period(qs, period):
-    """period: daily (today), weekly (last 7 days) or monthly (last 30 days)."""
-    today = timezone.localdate()
-    return qs.filter(
-        start_time__date__gte=today - timedelta(days=PERIOD_DAYS[period]),
-        start_time__date__lte=today,
-    )
-
-
 def by_agent(qs, agent_id):
     return qs.filter(agent_id=agent_id)
 
@@ -365,21 +356,18 @@ def sms_by_phone(qs, text):
     return qs.filter(phone_number__icontains=text)
 
 
-def sms_by_sender(qs, user_id):
-    return qs.filter(sent_by_id=user_id)
+# def sms_by_sender(qs, user_id):
+#     return qs.filter(sent_by_id=user_id)
 
 
 def sms_in_period(qs, period):
     today = timezone.localdate()
-    return qs.filter(
-        created_at__date__gte=today - timedelta(days=PERIOD_DAYS[period]),
-        created_at__date__lte=today,
-    )
+    return qs.filter(sent_at__date__gte=today - timedelta(days=PERIOD_DAYS[period]),sent_at__date__lte=today,)
 
 
 def sms_between(qs, start=None, end=None):
     if start:
-        qs = qs.filter(created_at__date__gte=start)
+        qs = qs.filter(sent_at__date__gte=start)
     if end:
-        qs = qs.filter(created_at__date__lte=end)
+        qs = qs.filter(sent_at__date__lte=end)
     return qs

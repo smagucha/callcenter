@@ -1,23 +1,42 @@
+import logging
+
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core.mail import send_mail
 from django.db.models import Q
-from rest_framework import serializers
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
-from rest_framework.response import Response
-from rest_framework.permissions import AllowAny, IsAuthenticated
-from .permissions import forbid, role_capabilities
 from django.shortcuts import get_object_or_404
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+from rest_framework import status
 from rest_framework.decorators import (
     api_view,
     authentication_classes,
     permission_classes,
 )
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
-from .serializers import LoginSerializer, SetPasswordSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
+
 from .invites import send_invite
 from .models import User
-from .permissions import forbid
+from .permissions import forbid, role_capabilities
+from .serializers import LoginSerializer, SetPasswordSerializer, UserSerializer
+from django.utils.http import urlsafe_base64_decode
+from django.core.exceptions import ValidationError as DjangoValidationError
+
+logger = logging.getLogger(__name__)
+
+User = get_user_model()
+
+
+# Create your views here.
+class UserPagination(PageNumberPagination):
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 200
 
 
 @api_view(["POST"])
@@ -77,24 +96,6 @@ def user_send_invite(request, user_id):
     )
 
 
-# Create your views here.
-class UserPagination(PageNumberPagination):
-    page_size = 50
-    page_size_query_param = "page_size"
-    max_page_size = 200
-
-
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def login_user(request):
-    serializer = LoginSerializer(data=request.data)
-    try:
-        serializer.is_valid(raise_exception=True)
-    except TokenError as exc:
-        raise InvalidToken(exc.args[0])
-    return Response(serializer.validated_data)
-
-
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def me(request):
@@ -146,30 +147,30 @@ def user_list(request):
     return paginator.get_paginated_response(UserSerializer(page, many=True).data)
 
 
-@api_view(["GET"])
-@permission_classes([IsAuthenticated])
-def user_profile(request):
-    user = request.user
-    return Response(
-        {
-            "message": "Authentication successful!",
-            "user_profile": {
-                "email": user.email,
-                "full_name": f"{user.first_name} {user.middle_name or ''} {user.last_name}".strip(),
-                "role": user.role,
-                "jurisdiction": {
-                    "county": user.assigned_county.name
-                    if user.assigned_county
-                    else None,
-                    "sub_county": user.assigned_sub_county.name
-                    if user.assigned_sub_county
-                    else None,
-                    "ward": user.assigned_ward.name if user.assigned_ward else None,
-                },
-            },
-        },
-        status=status.HTTP_200_OK,
-    )
+# @api_view(["GET"])
+# @permission_classes([IsAuthenticated])
+# def user_profile(request):
+#     user = request.user
+#     return Response(
+#         {
+#             "message": "Authentication successful!",
+#             "user_profile": {
+#                 "email": user.email,
+#                 "full_name": f"{user.first_name} {user.middle_name or ''} {user.last_name}".strip(),
+#                 "role": user.role,
+#                 "jurisdiction": {
+#                     "county": user.assigned_county.name
+#                     if user.assigned_county
+#                     else None,
+#                     "sub_county": user.assigned_sub_county.name
+#                     if user.assigned_sub_county
+#                     else None,
+#                     "ward": user.assigned_ward.name if user.assigned_ward else None,
+#                 },
+#             },
+#         },
+#         status=status.HTTP_200_OK,
+#     )
 
 
 @api_view(["POST"])
@@ -289,7 +290,6 @@ def logout_user(request):
     Accepts a refresh token and blacklists it.
     """
     refresh_token = request.data.get("refresh")
-    print(refresh_token)
 
     if not refresh_token:
         return Response(
@@ -313,13 +313,14 @@ def logout_user(request):
 
 
 @api_view(["GET", "PUT", "PATCH"])
+@permission_classes([IsAuthenticated])
 def user_detail(request, pk):
-    user = get_scoped_user_or_404(request.user, pk)
+    user = get_object_or_404(User, pk=pk)
 
     if request.method == "GET":
-        return Response(UserAdminSerializer(user, context={"request": request}).data)
+        return Response(UserSerializer(user, context={"request": request}).data)
 
-    serializer = UserAdminSerializer(
+    serializer = UserSerializer(
         user,
         data=request.data,
         partial=(request.method == "PATCH"),
@@ -332,14 +333,14 @@ def user_detail(request, pk):
 
 @api_view(["POST"])
 def user_deactivate(request, pk):
-    user = get_scoped_user_or_404(request.user, pk)
+    user = get_object_or_404(User, pk=pk)
 
     if user == request.user:
         return Response(
             {"detail": "You can't deactivate yourself."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if user.is_national_admin and not other_active_national_admin_exists(user):
+    if user.is_system_admin:
         return Response(
             {"detail": "You can't deactivate the last National Admin."},
             status=status.HTTP_400_BAD_REQUEST,
@@ -350,12 +351,12 @@ def user_deactivate(request, pk):
         user.save(update_fields=["is_active", "password"])
     else:
         user.save(update_fields=["is_active"])
-    return Response(UserAdminSerializer(user, context={"request": request}).data)
+    return Response(UserSerializer(user, context={"request": request}).data)
 
 
 @api_view(["POST"])
 def user_activate(request, pk):
-    user = get_scoped_user_or_404(request.user, pk)
+    user = get_object_or_404(User, pk=pk)
     user.is_active = True
     user.save(update_fields=["is_active"])
     return Response(UserAdminSerializer(user, context={"request": request}).data)
@@ -381,7 +382,7 @@ def send_invite_email(user):
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
-def set_password(request):
+def set_password(request, uid, token):
     uid = str(request.data.get("uid", ""))
     token = str(request.data.get("token", ""))
     password = str(request.data.get("password", ""))
@@ -409,8 +410,7 @@ def set_password(request):
 
     user.set_password(password)
     user.is_active = True
-    user.must_change_password = False
-    user.save(update_fields=["password", "is_active", "must_change_password"])
+    user.save(update_fields=["password", "is_active"])
     return Response({"message": "Password set. You can now log in."})
 
 
@@ -423,7 +423,7 @@ def set_password(request):
 
 @api_view(["POST"])
 def user_resend_invite(request, pk):
-    user = get_scoped_user_or_404(request.user, pk)
+    user = get_object_or_404(User, pk=pk)
     if user.has_usable_password():
         return Response(
             {"detail": "This user has already set a password."},

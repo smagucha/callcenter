@@ -594,7 +594,7 @@ class SmsLogSerializer(serializers.ModelSerializer):
             # "error",
             # "sent_by",
             # "sent_by_name",
-            "created_at",
+            # "created_at",
             "sent_at",
         ]
         read_only_fields = fields
@@ -709,7 +709,7 @@ class FeedbackSerializer(serializers.ModelSerializer):
             feedback.ticket,
             "note",
             self.context["request"].user,
-            to_value=f"{feedback.rating}/5",
+            # to_value=f"{feedback.rating}/5",
             notes="Farmer feedback recorded",
         )
         return feedback
@@ -723,8 +723,8 @@ class FeedbackSerializer(serializers.ModelSerializer):
                 feedback.ticket,
                 "note",
                 self.context["request"].user,
-                from_value=f"{old}/5",
-                to_value=f"{feedback.rating}/5",
+                # from_value=f"{old}/5",
+                # to_value=f"{feedback.rating}/5",
                 notes="Farmer feedback changed",
             )
         return feedback

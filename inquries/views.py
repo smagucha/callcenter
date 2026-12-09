@@ -1,75 +1,84 @@
 import hmac
-from django.http import JsonResponse
-from django.views.decorators.http import require_POST
+from datetime import timedelta
+
 from django.conf import settings
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import Avg, Count, Q
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.dateparse import parse_date
+from django.views.decorators.http import require_POST
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from datetime import timedelta
-from django.db.models import Avg
-from django.db import transaction
-from .models import RoutingRule, CaseAction,Call, Inquiry, SmsLog, Feedback, PRIORITY_CHOICES
-from django.shortcuts import get_object_or_404
-from .services import complete_provisional
-from django.utils import timezone
-from .services import log
+
+from .models import (
+    PRIORITY_CHOICES,
+    Call,
+    CaseAction,
+    Feedback,
+    Inquiry,
+    RoutingRule,
+    SmsLog,
+)
 from .serializers import (
+    CallCreateSerializer,
+    CallSerializer,
+    CaseActionSerializer,
+    CaseNoteSerializer,
+    EscalationSerializer,
+    FeedbackSerializer,
+    InquirySerializer,
     SendSmsSerializer,
     SmsLogSerializer,
-    CallSerializer,
-    InquirySerializer,
-    EscalationSerializer,
-    CaseActionSerializer,
-    FeedbackSerializer,
-    CallCreateSerializer
 )
+from .services import log
+from .tasks import mark_overdue_escalations
 from .utils import (
     PERIOD_DAYS,
-    all_sms_logs,
-    sms_between,
-    sms_by_phone,
-    sms_by_sender,
-    sms_by_status,
-    sms_by_ticket,
-    sms_in_period,
-    calls_in_period,
-    by_agent,
-    all_inquiries,
-    all_calls,
-    all_escalations,
-    escalations_by_status,
-    escalations_assigned_between,
-    escalations_due_between,
-    escalations_by_level,
-    escalations_by_assignee,
-    by_category,
-    by_sub_category,
-    by_priority,
-    by_county,
-    by_farmer,
-    by_caller_type,
-    all_case_actions,
     actions_between,
     actions_by_ticket,
     actions_by_type,
-    by_ward,
-    by_sub_county,
-    by_provisional_caller,
-    escalations_by_ticket,
     actions_by_user,
     actions_in_period,
-    by_ward_priority,
-    by_subcounty_priority,
+    all_calls,
+    all_case_actions,
+    all_escalations,
+    all_inquiries,
+    all_sms_logs,
+    by_agent,
+    by_caller_type,
+    by_category,
+    by_county,
     by_county_priority,
+    by_farmer,
+    by_priority,
+    by_provisional_caller,
+    by_sub_category,
+    by_sub_county,
+    by_subcounty_priority,
+    by_ward,
+    by_ward_priority,
+    calls_in_period,
+    escalations_assigned_between,
+    escalations_by_assignee,
     escalations_by_county,
+    escalations_by_level,
+    escalations_by_status,
     escalations_by_sub_county,
+    escalations_by_ticket,
     escalations_by_ward,
+    escalations_due_between,
+    sms_between,
+    sms_by_phone,
+    # sms_by_sender,
+    sms_by_status,
+    sms_by_ticket,
+    sms_in_period,
 )
-from .tasks import mark_overdue_escalations
 
 # InquiryPagination
 STATUS_FILTERS = ["open", "acknowledged", "resolved", "overdue"]
@@ -131,8 +140,8 @@ def inquiry_list(request):
         )  # send county too: names repeat across counties
     if p.get("ward"):
         qs = by_ward(qs, p["ward"])
-    if p.get("county_code"):
-        qs = by_county_code(qs, p["county_code"])
+    # if p.get("county_code"):
+    #     qs = by_county_code(qs, p["county_code"])
     if p.get("farmer"):
         qs = by_farmer(qs, p["farmer"])
     if p.get("priority"):
@@ -169,7 +178,6 @@ def inquiry_list(request):
     response = paginator.get_paginated_response(data)
     response.data["summary"] = summary
     return response
-
 
 
 @api_view(["GET", "PATCH", "PUT", "DELETE"])
@@ -305,6 +313,7 @@ def call_list(request):
                 status=status.HTTP_201_CREATED,
             )
 
+
 @api_view(["GET", "PATCH", "PUT", "DELETE"])
 def call_detail(request, pk):
     """
@@ -345,6 +354,7 @@ def call_detail(request, pk):
     call = serializer.save()
 
     return Response(CallSerializer(call, context={"request": request}).data)
+
 
 @api_view(["GET", "POST"])
 # @permission_classes([IsAuthenticated])
@@ -484,8 +494,8 @@ def case_action_list(request):
         qs = actions_by_ticket(qs, int(p["ticket"]))
     if p.get("user"):
         qs = actions_by_user(qs, int(p["user"]))
-    if p.get("system", "").lower() == "true":
-        qs = system_actions(qs)
+    # if p.get("system", "").lower() == "true":
+    #     qs = system_actions(qs)
 
     if p.get("action_type"):
         valid = [value for value, _ in CaseAction.ActionType.choices]
@@ -617,8 +627,8 @@ def sms_list(request):
         qs = sms_by_ticket(qs, int(p["ticket"]))
     if p.get("phone"):
         qs = sms_by_phone(qs, p["phone"])
-    if p.get("sent_by"):
-        qs = sms_by_sender(qs, int(p["sent_by"]))
+    # if p.get("sent_by"):
+    #     qs = sms_by_sender(qs, int(p["sent_by"]))
     if p.get("period"):
         if p["period"] not in PERIOD_DAYS:
             return Response(
@@ -691,9 +701,7 @@ def sms_delivery_webhook(request):
 def latest_call(request):
     """Polled by the agent page: newest call from the last 10 minutes."""
     since = timezone.now() - timedelta(minutes=10)
-    call = (
-        Call.objects.filter(start_time__gte=since).first()
-    )
+    call = Call.objects.filter(start_time__gte=since).first()
     if not call:
         return Response({"call": None})
 
@@ -840,7 +848,7 @@ def feedback_list(request):
     return response
 
 
-@api_view(["GET", "PATCH", "DELETE"])
+@api_view(["GET", "PUT", "DELETE"])
 @permission_classes([IsAuthenticated])
 def feedback_detail(request, pk):
     """GET one piece of feedback. PATCH corrects the rating or comment. DELETE removes it."""
@@ -848,7 +856,7 @@ def feedback_detail(request, pk):
     if request.method == "DELETE":
         feedback.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
-    if request.method == "PATCH":
+    if request.method == "PUT":
         serializer = FeedbackSerializer(
             feedback, data=request.data, partial=True, context={"request": request}
         )

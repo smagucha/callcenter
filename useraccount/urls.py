@@ -1,14 +1,11 @@
 # users/urls.py
 from django.urls import path
-from . import views
 from rest_framework_simplejwt.views import TokenRefreshView, TokenVerifyView
 
+from . import views
 
 urlpatterns = [
-    # path("auth/register/", views.register_user, name="register"),
-    # path("auth/register/", views.user_list_create, name="register"),
     path("auth/login/", views.login_user, name="login"),  # use your current path here
-    path("auth/profile/", views.user_profile, name="profile"),
     path("auth/forgot_password/", views.forgot_password, name="forgot_password"),
     path("auth/change_password/", views.change_password, name="change_password"),
     path(
@@ -23,9 +20,15 @@ urlpatterns = [
         views.user_resend_invite,
         name="user-resend-invite",
     ),
+    path("userprofile/", views.me),
     path("refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("verify-token/", TokenVerifyView.as_view(), name="token_verify"),
     path("user_detail/<int:pk>/", views.user_detail, name="user_detail"),
     path("deactivate_user/<int:pk>/", views.user_deactivate, name="deactivate_user"),
     path("activate_user/<int:pk>/", views.user_activate, name="activate_user"),
+    path(
+        "auth/set-password/<str:uid>/<str:token>/",
+        views.set_password,
+        name="set-password",
+    ),
 ]

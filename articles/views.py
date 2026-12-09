@@ -1,11 +1,26 @@
-from django.shortcuts import render
+from datetime import timedelta
 
-from rest_framework.decorators import api_view
+from django.db.models import Count, Q
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from .models import FaqArticle
+from .serializers import FaqArticleSerializer
+
+
+class StandardPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"  # e.g. ?page_size=50
+    max_page_size = 100
 
 
 # Create your views here.
 @api_view(["GET", "POST"])
-# @permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated])
 def faq_list(request):
     """
     FAQ list with optional filters:
@@ -179,5 +194,7 @@ def faq_approve(request, pk):
     faq.save(update_fields=["status", "approved_by", "updated_at"])
 
     return Response(FaqArticleSerializer(faq).data, status=status.HTTP_200_OK)
+
+
 # psql -U postgres -h localhost -p 5432 -d callcenter -f "callcenter.sql"
 # psql -U postgres -h localhost -p 5432 -d callcenter -f "kiamisdb.sql"
