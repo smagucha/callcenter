@@ -36,7 +36,7 @@ class FaqArticleSerializer(serializers.ModelSerializer):
 
     def get_approved_by_name(self, obj):
         if obj.approved_by:
-            return obj.approved_by.get_full_name() or obj.approved_by.username
+            return obj.approved_by.short_full_name() or obj.approved_by.username
 
         return None
 

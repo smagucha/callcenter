@@ -1,10 +1,8 @@
 from django.conf import settings
-from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
-from django.contrib.auth.models import PermissionsMixin
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.utils import timezone
 from servicedesk.models import AdminUnit, FarmerRef, ProvisionalCaller
-from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 
 phone_validator = RegexValidator(r"^254[17]\d{8}$", "Use the format 2547XXXXXXXX.")
 
@@ -103,22 +101,6 @@ class SubSubCategory(models.Model):
 
     def __str__(self):
         return f"{self.category} / {self.name}"
-
-    # used in the inquiry model
-
-
-# class ServiceLevelTarget(models.Model):
-#     """Optional override of the category's targets for one priority, e.g. Critical = 2 hours."""
-
-#     category = models.ForeignKey(
-#         Category, on_delete=models.CASCADE, related_name="priority_slas"
-#     )
-#     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, blank=True)
-#     first_response_hours = models.PositiveIntegerField(default=1)
-#     resolution_hours = models.PositiveIntegerField(default=24)
-
-#     class Meta:
-#         unique_together = ("category", "priority")
 
 
 class RoutingRule(models.Model):
@@ -389,7 +371,7 @@ class Escalation(models.Model):
         null=True,
         on_delete=models.SET_NULL,
         related_name="escalations",
-    )
+    )  # this should be a routing rule not user
     assigned_at = models.DateTimeField(default=timezone.now)
     due_at = models.DateTimeField()
     status = models.CharField(

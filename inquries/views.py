@@ -19,6 +19,7 @@ from .models import (
     PRIORITY_CHOICES,
     Call,
     CaseAction,
+    Escalation,
     Feedback,
     Inquiry,
     RoutingRule,
@@ -30,6 +31,7 @@ from .serializers import (
     CaseActionSerializer,
     CaseNoteSerializer,
     EscalationSerializer,
+    EscalationUpdateSerializer,
     FeedbackSerializer,
     InquirySerializer,
     SendSmsSerializer,
@@ -91,7 +93,7 @@ class StandardPagination(PageNumberPagination):
 
 
 @api_view(["GET", "POST"])
-# @permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated])
 def inquiry_list(request):
     """
     Inquiry list with optional filters (all combinable), via query parameters:
@@ -181,6 +183,7 @@ def inquiry_list(request):
 
 
 @api_view(["GET", "PATCH", "PUT", "DELETE"])
+@permission_classes([IsAuthenticated])
 def inquiry_detail(request, pk):
     """
     Retrieve, update, or delete an Inquiry:
@@ -193,18 +196,6 @@ def inquiry_detail(request, pk):
 
     if request.method == "GET":
         return Response(InquirySerializer(inquiry, context={"request": request}).data)
-
-    if request.method == "DELETE":
-        # denied = forbid(request, "delete_inquiries")
-        # if denied:
-        #     return denied
-        with transaction.atomic():
-            user = request.user if request.user.is_authenticated else None
-            # Log before deleting (if your log table uses SET_NULL or stores ticket_no)
-            log(inquiry, "deleted", user, notes=f"Deleted ticket {inquiry.ticket_no}")
-            inquiry.delete()
-        return Response(status=status.HTTP_204_NO_CONTENT)
-
     # PATCH or PUT
     # denied = forbid(request, "manage_inquiries")
     # if denied:
@@ -222,7 +213,7 @@ def inquiry_detail(request, pk):
 
 
 @api_view(["GET", "POST"])
-# @permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated])
 def call_list(request):
     """
     Call list with optional filters (all combinable), via query parameters:
@@ -305,9 +296,9 @@ def call_list(request):
             serializer = CallCreateSerializer(
                 data=request.data, context={"request": request}
             )
-            serializer.is_valid(raise_exception=True)  # 400 with the field errors
-            call = serializer.save()
-            call.refresh_from_db()  # the signal has just attached the caller
+            serializer.is_valid(raise_exception=True)
+            call = serializer.save(agent=request.user)
+            call.refresh_from_db()  # reloads farmer / provisional_caller set by your post_save signal
             return Response(
                 CallSerializer(call, context={"request": request}).data,
                 status=status.HTTP_201_CREATED,
@@ -315,6 +306,7 @@ def call_list(request):
 
 
 @api_view(["GET", "PATCH", "PUT", "DELETE"])
+@permission_classes([IsAuthenticated])
 def call_detail(request, pk):
     """
     Retrieve, update, or delete a Call:
@@ -357,7 +349,7 @@ def call_detail(request, pk):
 
 
 @api_view(["GET", "POST"])
-# @permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated])
 def escalation_list(request):
     """
     GET: escalation list with optional filters (all combinable):
@@ -455,6 +447,74 @@ def escalation_list(request):
     return response
 
 
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def escalation_detail(request, pk):
+    escalation = get_object_or_404(
+        Escalation.objects.select_related("ticket", "assigned_to"),
+        pk=pk,
+    )
+
+    if request.method == "GET":
+        serializer = EscalationSerializer(escalation)
+        return Response(serializer.data)
+
+    if request.method in ("PUT", "PATCH"):
+        partial = request.method == "PATCH"
+        serializer = EscalationUpdateSerializer(
+            escalation,
+            data=request.data,
+            partial=partial,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+
+        # Keep parent ticket aligned if officer or level changed
+        ticket = updated.ticket
+        ticket_changed = False
+
+        if (
+            "assigned_to" in serializer.validated_data
+            and updated.assigned_to_id != ticket.assigned_to_id
+        ):
+            ticket.assigned_to = updated.assigned_to
+            ticket_changed = True
+
+        if (
+            "level" in serializer.validated_data
+            and updated.level != ticket.escalation_level
+        ):
+            ticket.escalation_level = updated.level
+            ticket_changed = True
+
+        if ticket_changed:
+            ticket.save()
+
+        return Response(EscalationSerializer(updated).data)
+
+    if request.method == "DELETE":
+        ticket = escalation.ticket
+        escalation.delete()
+
+        # Revert ticket status if no other active escalations remain
+        has_active = ticket.escalations.filter(
+            status__in=[
+                Escalation.Status.OPEN,
+                Escalation.Status.ACKNOWLEDGED,
+                Escalation.Status.OVERDUE,
+            ]
+        ).exists()
+
+        if not has_active and ticket.status == Inquiry.Status.ESCALATED:
+            ticket.status = Inquiry._meta.get_field("status").get_default()
+            ticket.escalation_level = 0
+            ticket.save()
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 @api_view(["GET", "POST"])
 # @permission_classes([IsAuthenticated])
 def case_action_list(request):
@@ -538,44 +598,6 @@ def case_action_list(request):
     response = paginator.get_paginated_response(data)
     response.data["summary"] = summary
     return response
-
-
-@api_view(["GET", "POST"])
-# permission_classes([IsAuthenticated])
-def inquiry_timeline(request, ticket_id):
-    """
-    One ticket's whole story, oldest first (the view an officer opens on a ticket).
-
-    GET  /inquiries/15/actions/
-    POST /inquiries/15/actions/   {"notes": "Called the farmer, no answer."}   adds a note
-    """
-    ticket = get_object_or_404(Inquiry, pk=ticket_id)
-
-    if request.method == "POST":
-        serializer = CaseNoteSerializer(
-            data={"ticket": ticket.pk, "notes": request.data.get("notes", "")},
-            context={"request": request},
-        )
-        serializer.is_valid(raise_exception=True)
-        action = serializer.save()
-        return Response(
-            CaseActionSerializer(action).data, status=status.HTTP_201_CREATED
-        )
-
-    actions = (
-        CaseAction.objects.filter(ticket=ticket)
-        .select_related("ticket", "user")
-        .order_by("timestamp", "pk")
-    )
-    return Response(
-        {
-            "ticket": ticket.pk,
-            "ticket_no": ticket.ticket_no,
-            "status": ticket.status,
-            "count": actions.count(),
-            "actions": CaseActionSerializer(actions, many=True).data,
-        }
-    )
 
 
 @api_view(["GET", "POST"])
@@ -696,49 +718,6 @@ def sms_delivery_webhook(request):
     return Response({"ok": True})
 
 
-@api_view(["GET"])
-# @permission_classes([IsAuthenticated])
-def latest_call(request):
-    """Polled by the agent page: newest call from the last 10 minutes."""
-    since = timezone.now() - timedelta(minutes=10)
-    call = Call.objects.filter(start_time__gte=since).first()
-    if not call:
-        return Response({"call": None})
-
-    data = {
-        "id": call.pk,
-        "phone": call.phone_number,
-        "in_registry": False,
-        "needs_details": False,
-        "reference": "",
-        "name": "",
-        "ward": "",
-    }
-    if call.farmer:
-        f = call.farmer
-        data.update(
-            in_registry=True,
-            reference=f.farmer_id,
-            name=f.full_name,
-            ward=f.ward.name if f.ward else "",
-        )
-    elif call.provisional_caller:
-        p = call.provisional_caller
-        data.update(
-            reference=p.reference,
-            name=p.name,
-            ward=p.ward.name if p.ward else "",
-            needs_details=p.registration_status == ProvisionalCaller.Status.INCOMPLETE,
-        )
-    return Response({"call": data})
-
-
-class FeedbackPagination(PageNumberPagination):
-    page_size = 20
-    page_size_query_param = "page_size"
-    max_page_size = 100
-
-
 def _queryset():
     # category and sub-category are loaded in the same query; no extra query per row
     return Feedback.objects.select_related(
@@ -791,61 +770,63 @@ def feedback_list(request):
     ):
         if p.get(name) and not p[name].isdigit():
             return Response({"detail": f"'{name}' must be a number."}, status=400)
-    if p.get("rating"):
-        qs = qs.filter(rating=int(p["rating"]))
-    if p.get("min_rating"):
-        qs = qs.filter(rating__gte=int(p["min_rating"]))
-    if p.get("max_rating"):
-        qs = qs.filter(rating__lte=int(p["max_rating"]))
-    if p.get("ticket"):
-        qs = qs.filter(ticket_id=int(p["ticket"]))
-    if p.get("category"):
-        qs = qs.filter(ticket__category_id=int(p["category"]))
-    if p.get("sub_category"):
-        qs = qs.filter(ticket__sub_category_id=int(p["sub_category"]))
-    if p.get("assigned_to"):
-        qs = qs.filter(ticket__assigned_to_id=int(p["assigned_to"]))
-    if p.get("priority"):
-        qs = qs.filter(ticket__priority=p["priority"])
-    if p.get("has_comment", "").lower() == "true":
-        qs = qs.exclude(comment="")
+        if p.get("rating"):
+            qs = qs.filter(rating=int(p["rating"]))
+        if p.get("min_rating"):
+            qs = qs.filter(rating__gte=int(p["min_rating"]))
+        if p.get("max_rating"):
+            qs = qs.filter(rating__lte=int(p["max_rating"]))
+        if p.get("ticket"):
+            qs = qs.filter(ticket_id=int(p["ticket"]))
+        if p.get("category"):
+            qs = qs.filter(ticket__category_id=int(p["category"]))
+        if p.get("sub_category"):
+            qs = qs.filter(ticket__sub_category_id=int(p["sub_category"]))
+        if p.get("assigned_to"):
+            qs = qs.filter(ticket__assigned_to_id=int(p["assigned_to"]))
+        if p.get("priority"):
+            qs = qs.filter(ticket__priority=p["priority"])
+        if p.get("has_comment", "").lower() == "true":
+            qs = qs.exclude(comment="")
 
-    if p.get("period"):
-        if p["period"] not in PERIOD_DAYS:
-            return Response(
-                {"detail": "period must be one of: daily, weekly, monthly."}, status=400
-            )
-        today = timezone.localdate()
-        qs = qs.filter(
-            created_at__date__gte=today - timedelta(days=PERIOD_DAYS[p["period"]])
-        )
-    for name, lookup in (
-        ("from", "created_at__date__gte"),
-        ("until", "created_at__date__lte"),
-    ):
-        if p.get(name):
-            day = parse_date(p[name])
-            if day is None:
+        if p.get("period"):
+            if p["period"] not in PERIOD_DAYS:
                 return Response(
-                    {"detail": f"'{name}' must be a date like 2026-11-24."}, status=400
+                    {"detail": "period must be one of: daily, weekly, monthly."},
+                    status=400,
                 )
-            qs = qs.filter(**{lookup: day})
+            today = timezone.localdate()
+            qs = qs.filter(
+                created_at__date__gte=today - timedelta(days=PERIOD_DAYS[p["period"]])
+            )
+        for name, lookup in (
+            ("from", "created_at__date__gte"),
+            ("until", "created_at__date__lte"),
+        ):
+            if p.get(name):
+                day = parse_date(p[name])
+                if day is None:
+                    return Response(
+                        {"detail": f"'{name}' must be a date like 2026-11-24."},
+                        status=400,
+                    )
+                qs = qs.filter(**{lookup: day})
 
-    average = qs.aggregate(a=Avg("rating"))["a"]
-    summary = qs.aggregate(
-        total=Count("pk"),
-        with_comment=Count("pk", filter=~Q(comment="")),
-        **{f"rating_{n}": Count("pk", filter=Q(rating=n)) for n in range(1, 6)},
-    )
-    summary["average_rating"] = round(average, 2) if average is not None else None
+        average = qs.aggregate(a=Avg("rating"))["a"]
+        summary = qs.aggregate(
+            total=Count("pk"),
+            with_comment=Count("pk", filter=~Q(comment="")),
+            **{f"rating_{n}": Count("pk", filter=Q(rating=n)) for n in range(1, 6)},
+        )
+        summary["average_rating"] = round(average, 2) if average is not None else None
 
-    paginator = FeedbackPagination()
-    page = paginator.paginate_queryset(qs, request)
-    response = paginator.get_paginated_response(
-        FeedbackSerializer(page, many=True).data
-    )
-    response.data["summary"] = summary
-    return response
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(qs, request)
+        response = paginator.get_paginated_response(
+            FeedbackSerializer(page, many=True).data
+        )
+        response.data["summary"] = summary
+        return response
 
 
 @api_view(["GET", "PUT", "DELETE"])

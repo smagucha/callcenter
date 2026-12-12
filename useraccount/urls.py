@@ -31,4 +31,5 @@ urlpatterns = [
         views.set_password,
         name="set-password",
     ),
+    path("users/", views.user_list),
 ]

@@ -235,7 +235,7 @@ def create_ticket(
         created_by=created_by,
     )
     ticket.save()
-    apply_sla(ticket)
+    # apply_sla(ticket)
     ticket.assigned_to = resolve_officer(ticket, RoutingRule.Level.WARD)
     ticket.save()
 

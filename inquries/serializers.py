@@ -1,19 +1,21 @@
-import uuid
+from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
+from servicedesk.models import ProvisionalCaller
+
 from .models import (
     Call,
+    CaseAction,
+    Escalation,
+    Feedback,
     Inquiry,
     RoutingRule,
-    phone_validator,
-    Escalation,
-    CaseAction,
     SmsLog,
-    Feedback,
+    phone_validator,
 )
-from .services import ALLOWED, log, normalise_phone  # apply_sla,
-from django.contrib.auth import get_user_model
-from django.utils import timezone
+from .services import ALLOWED, log, normalise_phone
+from servicedesk.models import FarmerRef
 
 
 class InquirySerializer(serializers.ModelSerializer):
@@ -162,7 +164,6 @@ class InquirySerializer(serializers.ModelSerializer):
         )
 
         ticket = super().create(validated_data)
-        # apply_sla(ticket)  # fills first_response_due / resolution_due
         ticket.save(update_fields=["first_response_due", "resolution_due"])
         log(ticket, "created", user)
         return ticket
@@ -175,7 +176,7 @@ class InquirySerializer(serializers.ModelSerializer):
         ticket = super().update(instance, validated_data)
 
         if ticket.priority != old_priority:
-            apply_sla(ticket)  # targets depend on priority
+            # apply_sla(ticket)  # targets depend on priority
             ticket.save(update_fields=["first_response_due", "resolution_due"])
             log(ticket, "priority_changed", user, old_priority, ticket.priority)
         if ticket.description != old_description:
@@ -200,27 +201,49 @@ class InquiryStatusSerializer(serializers.Serializer):
     # then in the view:  change_status(ticket, v["status"], request.user, v.get("notes", ""))
 
 
+class CallCreateSerializer(serializers.ModelSerializer):
+    phone_number = serializers.CharField(max_length=20)
+
+    class Meta:
+        model = Call
+        fields = [
+            "phone_number",
+            "direction",
+            "start_time",
+            "end_time",
+            "recording_ref",
+        ]
+
+    def validate_phone_number(self, value):
+        phone = normalise_phone(value)
+        phone_validator(phone)
+        return phone
+
+    def validate(self, attrs):
+        start, end = attrs.get("start_time"), attrs.get("end_time")
+        if start and end and end < start:
+            raise serializers.ValidationError(
+                {"end_time": "End time cannot be before the start time."}
+            )
+        return attrs
+
+
 class CallSerializer(serializers.ModelSerializer):
+    direction_display = serializers.CharField(
+        source="get_direction_display", read_only=True
+    )
+    agent_name = serializers.SerializerMethodField()
     caller_type = serializers.SerializerMethodField()
     caller_name = serializers.SerializerMethodField()
     county = serializers.SerializerMethodField()
     sub_county = serializers.SerializerMethodField()
     ward = serializers.SerializerMethodField()
-    agent_name = serializers.CharField(
-        source="agent.name", read_only=True, default=None
-    )
-    direction_display = serializers.CharField(
-        source="get_direction_display", read_only=True
-    )
-    inquiry_count = serializers.IntegerField(
-        read_only=True, default=0
-    )  # annotated by the view
+    inquiry_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Call
         fields = [
             "id",
-            # "call_id",
             "phone_number",
             "direction",
             "direction_display",
@@ -239,81 +262,57 @@ class CallSerializer(serializers.ModelSerializer):
             "ward",
             "inquiry_count",
         ]
-        # The phone system and the caller lookup fill these in, never the client
-        read_only_fields = [
-            "id",
-            # "call_id",
-            "phone_number",
-            "start_time",
-            "duration",
-            "farmer",
-            "provisional_caller",
-        ]
 
-    # the caller is either a KIAMIS farmer or a provisional caller (or neither if the lookup failed)
-    def _caller(self, obj):
+    def _get_caller(self, obj):
         return obj.farmer or obj.provisional_caller
 
+    def get_agent_name(self, obj):
+        if not obj.agent:
+            return None
+        name = getattr(obj.agent, "short_full_name", None)
+        if callable(name):
+            name = name()
+        if name and name.strip():
+            return name.strip()
+        return getattr(obj.agent, "email", None) or str(obj.agent)
+
     def get_caller_type(self, obj):
-        if obj.farmer_id:
+        if obj.farmer:
             return "farmer"
-        return "provisional" if obj.provisional_caller_id else None
+        if obj.provisional_caller:
+            return "provisional"
+        return None
 
     def get_caller_name(self, obj):
-        c = self._caller(obj)
-        return (
-            (getattr(c, "full_name", None) or getattr(c, "name", None)) if c else None
-        )
-
-    def _unit_name(self, obj, field):
-        c = self._caller(obj)
-        unit = getattr(c, field, None) if c else None
-        return unit.name if unit else None
+        caller = self._get_caller(obj)
+        if not caller:
+            return None
+        # Supports name, full_name, or first_name + last_name
+        name = getattr(caller, "name", None) or getattr(caller, "full_name", None)
+        if name:
+            return name
+        first = getattr(caller, "first_name", "") or ""
+        last = getattr(caller, "last_name", "") or ""
+        combined = f"{first} {last}".strip()
+        return combined or None
 
     def get_county(self, obj):
-        return self._unit_name(obj, "county")
+        caller = self._get_caller(obj)
+        val = getattr(caller, "county", None) if caller else None
+        return getattr(val, "name", val) if val else None
 
     def get_sub_county(self, obj):
-        return self._unit_name(obj, "sub_county")
+        caller = self._get_caller(obj)
+        val = getattr(caller, "sub_county", None) if caller else None
+        return getattr(val, "name", val) if val else None
 
     def get_ward(self, obj):
-        return self._unit_name(obj, "ward")
+        caller = self._get_caller(obj)
+        val = getattr(caller, "ward", None) if caller else None
+        return getattr(val, "name", val) if val else None
 
-
-class CallCreateSerializer(serializers.ModelSerializer):
-    """Logs a call by hand (e.g. an outbound call, or one the phone system missed).
-    The farmer / provisional caller is matched automatically after saving."""
-
-    phone_number = serializers.CharField(max_length=20)  # any format; normalised below
-
-    class Meta:
-        model = Call
-        fields = [
-            "phone_number",
-            "direction",
-            "start_time",
-            "end_time",
-            "recording_ref",
-        ]
-        # extra_kwargs = {"call_id": {"required": False}}  # generated if left out
-
-    def validate_phone_number(self, value):
-        phone = normalise_phone(value)  # 0712..., +254712... -> 254712...
-        phone_validator(phone)  # raises if not 2547XXXXXXXX / 2541XXXXXXXX
-        return phone
-
-    def validate(self, attrs):
-        start, end = attrs.get("start_time"), attrs.get("end_time")
-        if start and end and end < start:
-            raise serializers.ValidationError(
-                {"end_time": "End time cannot be before the start time."}
-            )
-        return attrs
-
-    def create(self, validated_data):
-        # validated_data.setdefault("call_id", f"manual-{uuid.uuid4().hex[:12]}")
-        validated_data["agent"] = self.context["request"].user  # the agent logging it
-        return super().create(validated_data)  # saving fires the caller-matching signal
+    def get_inquiry_count(self, obj):
+        return obj.inquiries.count() if hasattr(obj, "inquiries") else 0
 
 
 class EscalationSerializer(serializers.ModelSerializer):
@@ -426,13 +425,33 @@ class EscalationSerializer(serializers.ModelSerializer):
         ticket.save()
         log(
             ticket,
-            "escalated",
             user,
-            previous_officer or "",
-            officer.pk,
-            f"Level {level}. {reason}",
         )
         return escalation
+
+
+class EscalationUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Escalation
+        fields = [
+            "level",
+            "assigned_to",
+            "due_at",
+            "status",
+            "reason",
+        ]
+
+    def validate_status(self, value):
+        instance = self.instance
+        if (
+            instance
+            and instance.status == Escalation.Status.RESOLVED
+            and value != Escalation.Status.RESOLVED
+        ):
+            raise serializers.ValidationError(
+                "A resolved escalation cannot be reopened."
+            )
+        return value
 
 
 class RoutingRuleSerializer(serializers.ModelSerializer):

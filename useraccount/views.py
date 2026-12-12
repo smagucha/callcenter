@@ -3,11 +3,13 @@ import logging
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
+from django.core.exceptions import ValidationError
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import status
 from rest_framework.decorators import (
     api_view,
@@ -19,13 +21,20 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import (
+    TokenObtainPairView,
+    TokenRefreshView,
+)
 
 from .invites import send_invite
 from .models import User
 from .permissions import forbid, role_capabilities
-from .serializers import LoginSerializer, SetPasswordSerializer, UserSerializer
-from django.utils.http import urlsafe_base64_decode
-from django.core.exceptions import ValidationError as DjangoValidationError
+from .serializers import (
+    ForgotPasswordSerializer,
+    LoginSerializer,
+    ResetPasswordSerializer,
+    UserSerializer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,20 +65,6 @@ def login_user(request):
     except TokenError as exc:
         raise InvalidToken(exc.args[0])
     return Response(serializer.validated_data)
-
-
-@api_view(["POST"])
-@authentication_classes([])
-@permission_classes([AllowAny])
-def set_password(request):
-    """
-    POST /auth/set-password/   {"uid": "...", "token": "...", "password": "...", "confirm_password": "..."}
-    The uid and token come from the link in the invite email.
-    """
-    serializer = SetPasswordSerializer(data=request.data)
-    serializer.is_valid(raise_exception=True)
-    serializer.save()
-    return Response({"detail": "Your password has been set. You can now log in."})
 
 
 @api_view(["POST"])
@@ -124,7 +119,7 @@ def user_list(request):
         return denied
 
     p = request.query_params
-    qs = User.objects.order_by("name")
+    qs = User.objects.order_by("first_name")
     if request.user.role != User.Role.ADMIN:
         qs = qs.filter(role__in=[User.Role.AGENT, User.Role.SUPERVISOR])
     if p.get("active", "true").lower() != "false":
@@ -138,39 +133,13 @@ def user_list(request):
         qs = qs.filter(role=p["role"])
     if p.get("q"):
         qs = qs.filter(
-            Q(name__icontains=p["q"])
+            Q(first_name__icontains=p["q"])
             | Q(email__icontains=p["q"])
             | Q(phone__icontains=p["q"])
         )
     paginator = UserPagination()
     page = paginator.paginate_queryset(qs, request)
     return paginator.get_paginated_response(UserSerializer(page, many=True).data)
-
-
-# @api_view(["GET"])
-# @permission_classes([IsAuthenticated])
-# def user_profile(request):
-#     user = request.user
-#     return Response(
-#         {
-#             "message": "Authentication successful!",
-#             "user_profile": {
-#                 "email": user.email,
-#                 "full_name": f"{user.first_name} {user.middle_name or ''} {user.last_name}".strip(),
-#                 "role": user.role,
-#                 "jurisdiction": {
-#                     "county": user.assigned_county.name
-#                     if user.assigned_county
-#                     else None,
-#                     "sub_county": user.assigned_sub_county.name
-#                     if user.assigned_sub_county
-#                     else None,
-#                     "ward": user.assigned_ward.name if user.assigned_ward else None,
-#                 },
-#             },
-#         },
-#         status=status.HTTP_200_OK,
-#     )
 
 
 @api_view(["POST"])
@@ -199,7 +168,7 @@ def forgot_password(request):
     # In a production environment, send this out via django.core.mail.send_mail()
     # Your frontend dashboard client landing URL structure will look like:
     # https://yourfrontend.com...
-    reset_link = f"http://127.0.0.1:8000/useraccounts/auth/reset_password_confirm/{uidb64}/{token}/"
+    reset_link = f"http://127.0.0.1:8000/useraccount/auth/reset_password_confirm/{uidb64}/{token}/"
 
     # Printing link to terminal console for debugging locally
     print("\n" + "=" * 50)
@@ -223,8 +192,6 @@ def reset_password_confirm(request, uidb64, token):
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-    uidb64 = serializer.validated_data["uidb64"]
-    token = serializer.validated_data["token"]
     new_password = serializer.validated_data["new_password"]
 
     try:
@@ -240,12 +207,11 @@ def reset_password_confirm(request, uidb64, token):
             {"message": "Password has been successfully updated."},
             status=status.HTTP_200_OK,
         )
-
     return Response(
         {"error": "The reset link is invalid, altered, or has expired."},
         status=status.HTTP_400_BAD_REQUEST,
     )
-    # {"uidb64":"MQ", "token":"dhs0xd-e7d694bba6ad109598b511ce5e9a5df8", "new_password":"P@ssWord123!"}
+    # {"new_password":"P@ssWord123!"}
 
 
 @api_view(["POST"])

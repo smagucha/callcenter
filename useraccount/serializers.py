@@ -6,6 +6,7 @@ from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+
 from .permissions import role_capabilities
 
 User = get_user_model()
@@ -56,7 +57,6 @@ class CreateUserSerializer(serializers.ModelSerializer):
             "last_name",
             "email",
             "phone",
-            "employee_no",
             "role",
         ]
 
@@ -134,16 +134,11 @@ class UserSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-User = get_user_model()
-
-
 class ForgotPasswordSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
 
 
 class ResetPasswordSerializer(serializers.Serializer):
-    uidb64 = serializers.CharField(required=True, write_only=True)
-    token = serializers.CharField(required=True, write_only=True)
     new_password = serializers.CharField(
         required=True,
         write_only=True,
@@ -153,7 +148,6 @@ class ResetPasswordSerializer(serializers.Serializer):
 
     def validate_new_password(self, value):
         try:
-            # Using a blank user instance context to evaluate baseline password security rules
             validate_password(value, user=None)
         except ValidationError as error:
             raise serializers.ValidationError(list(error.messages))

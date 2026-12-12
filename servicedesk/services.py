@@ -1,8 +1,6 @@
 import re
 from datetime import timedelta
 
-from django.contrib.auth import get_user_model
-from django.db import transaction
 from django.utils import timezone
 
 from .models import AdminUnit, FarmerPhone, FarmerRef, ProvisionalCaller
@@ -93,12 +91,12 @@ def attach_caller(call):
 
 
 def complete_provisional(
-    caller, user, *, name, ward, village="", national_id="", enterprise="", notes=""
+    caller, user, *, name, ward, village="", national_id="", notes=""
 ):
     caller.name, caller.ward, caller.village = name, ward, village
     caller.sub_county = ward.parent
     caller.county = ward.parent.parent if ward.parent else None
-    caller.national_id, caller.enterprise, caller.notes = national_id, enterprise, notes
+    caller.national_id, caller.notes = national_id, notes
     caller.registration_status = ProvisionalCaller.Status.PENDING
     caller.captured_by = user
     caller.save()

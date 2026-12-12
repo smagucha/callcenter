@@ -1,8 +1,6 @@
-from django.db import models
-from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.conf import settings
-from django.utils import timezone
-
+from django.core.validators import RegexValidator
+from django.db import models
 
 phone_validator = RegexValidator(r"^254[17]\d{8}$", "Use the format 2547XXXXXXXX.")
 
@@ -79,7 +77,7 @@ class ProvisionalCaller(models.Model):
         max_length=12, unique=True, validators=[phone_validator]
     )
     full_name = models.CharField(max_length=150, blank=True)
-    national_id = models.CharField(max_length=20, blank=True)
+    national_id = models.CharField(max_length=20, blank=True, unique=True)
     county = models.ForeignKey(
         AdminUnit,
         null=True,
